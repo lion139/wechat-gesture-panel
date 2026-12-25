@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios ]
+install-name: '/System/Library/Frameworks/UIKit.framework/UIKit'
+current-version: 1
+compatibility-version: 1
+exports:
+  - targets: [ arm64-ios ]
+    symbols: [ _OBJC_CLASS_$_UIAlertAction, _OBJC_CLASS_$_UIAlertController, _OBJC_CLASS_$_UIApplication, _OBJC_CLASS_$_UIBarButtonItem, _OBJC_CLASS_$_UIBlurEffect, _OBJC_CLASS_$_UIButton, _OBJC_CLASS_$_UIColor, _OBJC_CLASS_$_UIFont, _OBJC_CLASS_$_UIImage, _OBJC_CLASS_$_UIImagePickerController, _OBJC_CLASS_$_UIImageView, _OBJC_CLASS_$_UILabel, _OBJC_CLASS_$_UILongPressGestureRecognizer, _OBJC_CLASS_$_UINavigationController, _OBJC_CLASS_$_UIPanGestureRecognizer, _OBJC_CLASS_$_UIScreen, _OBJC_CLASS_$_UISegmentedControl, _OBJC_CLASS_$_UITabBar, _OBJC_CLASS_$_UITabBarController, _OBJC_CLASS_$_UITableView, _OBJC_CLASS_$_UITableViewCell, _OBJC_CLASS_$_UITableViewController, _OBJC_CLASS_$_UITapGestureRecognizer, _OBJC_CLASS_$_UITextField, _OBJC_CLASS_$_UIView, _OBJC_CLASS_$_UIViewController, _OBJC_CLASS_$_UIVisualEffectView, _OBJC_METACLASS_$_UITableViewController, _UIGraphicsBeginImageContextWithOptions, _UIGraphicsEndImageContext, _UIGraphicsGetImageFromCurrentImageContext, _UIImagePNGRepresentation, _UIImagePickerControllerEditedImage, _UIImagePickerControllerOriginalImage, __OBJC_PROTOCOL_$_UIGestureRecognizerDelegate, __OBJC_PROTOCOL_$_UIImagePickerControllerDelegate, __OBJC_PROTOCOL_$_UINavigationControllerDelegate ]
+...
