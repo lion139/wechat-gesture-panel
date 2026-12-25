@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 clang -target arm64-apple-ios16.0 \
   -dynamiclib -nostdlib -fobjc-arc -O2 \
-  -fno-objc-constant-literals \
+  -fno-constant-nsarray-literals -fno-constant-nsdictionary-literals -fno-constant-nsnumber-literals \
   -Wno-incompatible-pointer-types -Wno-objc-method-access \
   -I stubs -fuse-ld=lld \
   -Wl,-flat_namespace -Wl,-undefined,dynamic_lookup \
