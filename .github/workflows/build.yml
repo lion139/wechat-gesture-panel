@@ -1,0 +1,22 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update && sudo apt-get install -y clang lld file
+      - name: Build dylib
+        run: |
+          chmod +x build-linux.sh
+          ./build-linux.sh
+          file GesturePanel.dylib
+          ls -lh GesturePanel.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GesturePanel-dylib
+          path: GesturePanel.dylib
