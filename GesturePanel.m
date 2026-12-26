@@ -38,6 +38,10 @@ void *memcpy(void *, const void *, unsigned long);
 char *getenv(const char *name);
 void *fopen(const char *path, const char *mode);
 int fprintf(void *stream, const char *format, ...);
+unsigned long fread(void *ptr, unsigned long size, unsigned long nmemb, void *stream);
+void *fwrite(const void *ptr, unsigned long size, unsigned long nmemb, void *stream);
+void *malloc(unsigned long size);
+void free(void *ptr);
 int fclose(void *stream);
 int fseek(void *stream, long offset, int whence);
 long ftell(void *stream);
@@ -45,24 +49,49 @@ int mkdir(const char *path, unsigned short mode);
 long time(long *tloc);
 int snprintf(char *str, unsigned long size, const char *format, ...);
 
-static void GPStageLog(const char *stage) {
+// v13.71 日志轮转保留尾部一半,不再整文件截断(通话现场曾被顶掉)
+static void GPStageLogTo(const char *file, const char *stage, long limit) {
     const char *home = getenv("HOME");
     if (!home) return;
     char dir[1024];
     char path[1088];
     snprintf(dir, sizeof(dir), "%s/Documents/GesturePanel", home);
     mkdir(dir, 0755);
-    snprintf(path, sizeof(path), "%s/log.txt", dir);
-    void *f = fopen(path, "a");
+    snprintf(path, sizeof(path), "%s/%s", dir, file);
+    void *f = fopen(path, "a+");
     if (!f) return;
     fseek(f, 0, 2);
-    if (ftell(f) > 512 * 1024) {
-        fclose(f);
-        f = fopen(path, "w");
-        if (!f) return;
+    long size = ftell(f);
+    if (size > limit) {
+        long keep = limit / 2;
+        char *buf = malloc(keep);
+        if (buf) {
+            fseek(f, size - keep, 0);
+            unsigned long got = fread(buf, 1, keep, f);
+            fclose(f);
+            f = fopen(path, "w");
+            if (!f) { free(buf); return; }
+            // 从第一个换行后写起,不留半行
+            unsigned long off = 0;
+            while (off < got && buf[off] != '\n') off++;
+            if (off < got) off++;
+            fprintf(f, "[%ld] v13.71 log rotated keepTail=%ld\n", time(0), keep);
+            fwrite(buf + off, 1, got - off, f);
+            free(buf);
+            fclose(f);
+            f = fopen(path, "a");
+            if (!f) return;
+        }
     }
     fprintf(f, "[%ld] %s\n", time(0), stage);
     fclose(f);
+}
+static void GPStageLog(const char *stage) {
+    GPStageLogTo("log.txt", stage, 512 * 1024);
+}
+// v13.71 通话关键行另写 call-log.txt,不被 scan 等高频行刷掉
+static void GPCallStageLog(const char *stage) {
+    GPStageLogTo("call-log.txt", stage, 256 * 1024);
 }
 
 static void GPStageLogInt(const char *stage, long value) {
@@ -71,20 +100,32 @@ static void GPStageLogInt(const char *stage, long value) {
     GPStageLog(buf);
 }
 
-void *malloc(unsigned long size);
 Class object_getClass(id object);
 
 // TestMP：把一行 NSString 追加到 log.txt（自省/验证结果都走这里）
 static void GPLogToFile(NSString *line) {
     if (!line) return;
     GPStageLog([line UTF8String]);
+    // v13.71 通话关键事件双写 call-log.txt
+    static NSArray *keys = nil;
+    if (!keys) keys = @[@"ctor:", @"engine START", @"engine STOP",
+        @"calldetect", @"pending", @"CONNECTED", @"callrec",
+        @"monitorStart", @"voip hook", @"autoRecord", @"restore apply",
+        @"restore done", @"mix done", @"align ", @"sync mode",
+        @"v13.71 chain", @"origImage"];
+    for (NSString *k in keys) {
+        if ([line containsString:k]) {
+            GPCallStageLog([line UTF8String]);
+            break;
+        }
+    }
 }
 
 #pragma mark - 常量与全局状态
 
 static NSString *const kGPDirName    = @"GesturePanel";
 static NSString *const kGPConfigFile = @"config.plist";
-static NSString *const kGPVersion = @"13.70.0";  // v8.5 设置页/面板底部显示
+static NSString *const kGPVersion = @"13.71.0";  // v8.5 设置页/面板底部显示
 // v13.28: 后台被来电唤醒时不做重活/不预录,等进前台+接通再说
 Class objc_getClass(const char *);
 static BOOL GPAppIsActive(void) {
@@ -3326,7 +3367,7 @@ static void GPAttachToTabBar(UITabBar *tabBar) {
         static const void *kAttachedKey = &kAttachedKey;
         if (!tabBar || objc_getAssociatedObject(tabBar, kAttachedKey)) return;
         objc_setAssociatedObject(tabBar, kAttachedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        GPStageLog("attach: before addGestureRecognizer");
+        // v13.71 attach 高频行去掉,异常仍有日志
         UIPanGestureRecognizer *pan = [[GPCls(@"UIPanGestureRecognizer") alloc]
             initWithTarget:GPActionTargetShared() action:@selector(handleTabPan:)];
         // 必须与 v6 一致：cancelsTouchesInView=NO + delegate 同时识别 YES。
@@ -3335,7 +3376,6 @@ static void GPAttachToTabBar(UITabBar *tabBar) {
         pan.cancelsTouchesInView = NO;
         pan.delegate = GPActionTargetShared();
         [tabBar addGestureRecognizer:pan];
-        GPStageLog("attach: done");
     } @catch (NSException *e) {
         GPLog(@"挂手势失败（静默）: %@", e.reason);
     }
@@ -3679,7 +3719,7 @@ static void GPCollectTabBars(UIView *view, NSMutableArray<UITabBar *> *out) {
 }
 
 static NSInteger GPScanAndAttachTabBars(void) {
-    GPStageLog("scan: start");
+    // v13.71 scan 每秒跑,不再逐次记日志(曾占日志 3/4 顶掉通话现场)
     NSInteger attached = 0;
     @try {
         NSMutableArray<UITabBar *> *bars = [NSMutableArray array];
@@ -3704,7 +3744,11 @@ static NSInteger GPScanAndAttachTabBars(void) {
         GPStageLog("scan: exception");
         GPLog(@"查找标签栏失败（静默）: %@", e.reason);
     }
-    GPStageLogInt("scan: done bars=", (long)attached);
+    static NSInteger lastAttached = -1;
+    if (attached != lastAttached) {
+        lastAttached = attached;
+        GPStageLogInt("scan: bars changed to=", (long)attached);
+    }
     GPUpdateMemoIcon();  // v12.8 有备忘才在主界面左上出现
     return attached;
 }
@@ -3797,6 +3841,23 @@ static void GPExportLog(UIViewController *presenter) {
         id fm = [GPCls(@"NSFileManager") defaultManager];
         BOOL exists = ((BOOL (*)(id, SEL, id))objc_msgSend)(fm, @selector(fileExistsAtPath:), src);
         NSData *data = exists ? [GPCls(@"NSData") dataWithContentsOfFile:src] : nil;
+        // v13.71 导出合并 call-log.txt(通话关键行)
+        NSString *callSrc = [GPBaseDirectory() stringByAppendingPathComponent:@"call-log.txt"];
+        NSData *callData = [GPCls(@"NSData") dataWithContentsOfFile:callSrc];
+        if (callData && ((unsigned long (*)(id, SEL))objc_msgSend)(callData, @selector(length)) > 0) {
+            id merged = ((id (*)(id, SEL))objc_msgSend)(
+                GPCls(@"NSMutableData"), @selector(data));
+            if (data) ((void (*)(id, SEL, id))objc_msgSend)(
+                merged, @selector(appendData:), data);
+            id sep = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
+                @"\n===== call-log.txt =====\n",
+                @selector(dataUsingEncoding:), 4);  // NSUTF8StringEncoding
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                merged, @selector(appendData:), sep);
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                merged, @selector(appendData:), callData);
+            data = merged;
+        }
         if (!data || ((unsigned long (*)(id, SEL))objc_msgSend)(data, @selector(length)) == 0) {
             GPAlert(presenter, @"还没有日志文件。先点一次验证按钮或复制一次小程序链接，再来导出。");
             return;
@@ -4827,7 +4888,7 @@ static NSString *gRemoteSideFile = nil;
 static NSMutableDictionary *gRemoteOrigIMPs = nil;
 static BOOL gRemoteHookInstalled = NO;
 static double gMicStartMono = 0;
-// v13.70 同步改善(无新增 hook):录音期轮询 recorder currentTime,
+// v13.71 同步改善(无新增 hook):录音期轮询 recorder currentTime,
 // 混音时把麦克风样本映射到墙钟时间线,抢麦丢样本的缺口补静音。
 #define GP_MIC_POLL_MAX 7200
 static double gMicPollWall[GP_MIC_POLL_MAX];
@@ -5624,7 +5685,7 @@ static double GPRemoteMixIntoMicFile(NSString *micFile, long durSec) {
         BOOL micStretch = NO;
         double outDur = micDur;
         if (offsetSec + remDur > outDur) outDur = offsetSec + remDur;
-        // v13.70 输出覆盖墙钟,麦克风缺口补静音不裁尾
+        // v13.71 输出覆盖墙钟,麦克风缺口补静音不裁尾
         if (micWall > outDur && micWall < micDur * 1.6 + 5)
             outDur = micWall;
         long outSamples = (long)(outDur * micRate);
@@ -5648,7 +5709,7 @@ static double GPRemoteMixIntoMicFile(NSString *micFile, long durSec) {
         memcpy(ob + 36, "data", 4);
         v32 = (unsigned int)(outSamples * 2); memcpy(ob + 40, &v32, 4);
         short *outPcm = (short *)(ob + 44);
-        // v13.70 pollMap:currentTime 可信才映射,否则原速直取
+        // v13.71 pollMap:currentTime 可信才映射,否则原速直取
         BOOL pollValid = NO;
         if (gMicPollCount >= 4) {
             double lastCur = gMicPollCur[gMicPollCount - 1];
@@ -5656,7 +5717,7 @@ static double GPRemoteMixIntoMicFile(NSString *micFile, long durSec) {
                 fabs(lastCur - micDur) < micDur * 0.25 + 2;
         }
         GPLogToFile([NSString stringWithFormat:
-            @"v13.70 sync mode=%@ micPoll=%ld pollValid=%d",
+            @"v13.71 sync mode=%@ micPoll=%ld pollValid=%d",
             pollValid ? @"pollMap" : @"plain",
             gMicPollCount, pollValid]);
         long pollIdx = 0;
@@ -5923,7 +5984,7 @@ static void GPCallRecordingStart(NSString *peerName, BOOL manual) {
                     gMicPollCur[gMicPollCount] = cur;
                     if (gMicPollCount == 0 || gMicPollCount == 4)
                         GPLogToFile([NSString stringWithFormat:
-                            @"v13.70 micPoll[%ld] cur=%.3f",
+                            @"v13.71 micPoll[%ld] cur=%.3f",
                             gMicPollCount, cur]);
                     gMicPollCount++;
                 }
@@ -7058,9 +7119,13 @@ static void GPBaiduDailyCheck(void) {
         struct GPTm *t = localtime(&now);
         NSString *today = [NSString stringWithFormat:@"%04d%02d%02d",
             t->tm_year + 1900, t->tm_mon + 1, t->tm_mday];
-        GPLogToFile([NSString stringWithFormat:
-            @"v9.5 baidu daily check hour=%d setHour=%ld auto=%d last=%@ today=%@",
-            t->tm_hour, (long)gBaiduUploadHour, gBaiduAutoUpload, gBaiduLastDay, today]);
+        static NSString *lastCheckDay = nil;  // v13.71 每天只记一次
+        if (![today isEqualToString:lastCheckDay]) {
+            lastCheckDay = today;
+            GPLogToFile([NSString stringWithFormat:
+                @"v9.5 baidu daily check hour=%d setHour=%ld auto=%d last=%@ today=%@",
+                t->tm_hour, (long)gBaiduUploadHour, gBaiduAutoUpload, gBaiduLastDay, today]);
+        }
         if (gBaiduAutoUpload && t->tm_hour >= gBaiduUploadHour &&
             ![today isEqualToString:gBaiduLastDay]) {
             gBaiduLastDay = today;
@@ -7634,12 +7699,77 @@ static IMP GPVoIPOrigIMP(id self, SEL cmd) {
 // 风险明说:若引擎 Start 在响铃期就触发,未接通也会录下响铃段
 // (日志 engine START 时刻与接通对比可定性);声音入口仍是原
 // render 回调包装,对方首句可能少一点。
+struct GPDlInfo { const char *dli_fname; void *dli_fbase;
+                  const char *dli_sname; void *dli_saddr; };
+int dladdr(const void *addr, struct GPDlInfo *info);
+char *strrchr(const char *s, int c);
+static NSString *GPImageNameForIMP(IMP imp) {
+    if (!imp) return @"(null)";
+    struct GPDlInfo info;
+    if (dladdr((const void *)imp, &info) && info.dli_fname) {
+        const char *base = strrchr(info.dli_fname, '/');
+        return [NSString stringWithUTF8String:base ? base + 1 : info.dli_fname];
+    }
+    return @"?";
+}
+static void GPVoIPStartIMP0(id, SEL);
+static void GPVoIPStartIMPBool(id, SEL, BOOL);
+static void GPVoIPStartIMPRoom(id, SEL, unsigned long long, long long);
+static void GPVoIPStopIMP0(id, SEL);
+// 核查 AUAudioDevice 引擎方法当前 IMP 是否还是我们的(被别的插件
+// 后装覆盖且不调 orig 时,我们的 engine START 永远不触发)
+static void GPVoIPChainCheck(NSString *tag) {
+    @try {
+        Class cls = GPCls(@"AUAudioDevice");
+        if (!cls) {
+            GPLogToFile([NSString stringWithFormat:
+                @"v13.71 chain %@ AUAudioDevice NOT FOUND", tag]);
+            return;
+        }
+        NSArray *sels = @[@"StartRecordAndPlayForVoIP",
+            @"StartRecordAndPlayForVoIPWithRoomID:roomKey:",
+            @"StartRecordAndPlayForMuTalk",
+            @"StartRecordAndPlayForIlink:",
+            @"StartRecordAndPlayForVoIPInterruptionRecovery",
+            @"StopForVoIP"];
+        for (NSString *selName in sels) {
+            Method m = class_getInstanceMethod(cls,
+                NSSelectorFromString(selName));
+            if (!m) continue;
+            IMP cur = method_getImplementation(m);
+            BOOL ours = cur == (IMP)GPVoIPStartIMP0 ||
+                        cur == (IMP)GPVoIPStartIMPBool ||
+                        cur == (IMP)GPVoIPStartIMPRoom ||
+                        cur == (IMP)GPVoIPStopIMP0;
+            IMP orig = nil;
+            @synchronized (gVoIPOrigIMPs) {
+                NSValue *v = gVoIPOrigIMPs[
+                    [NSString stringWithFormat:@"AUAudioDevice|%@|0", selName]];
+                if (v) orig = (IMP)((void * (*)(id, SEL))objc_msgSend)(
+                    v, @selector(pointerValue));
+            }
+            GPLogToFile([NSString stringWithFormat:
+                @"v13.71 chain %@ %@ cur=%@ image=%@ origImage=%@",
+                tag, selName, ours ? @"OURS" : @"OTHER",
+                GPImageNameForIMP(cur), GPImageNameForIMP(orig)]);
+        }
+    } @catch (NSException *e) {
+        GPLogToFile([NSString stringWithFormat:
+            @"v13.71 chain %@ exception %@", tag, e.reason]);
+    }
+}
 static void GPVoIPSignalLog(id self, SEL cmd, const char *what) {
     GPLogToFile([NSString stringWithFormat:
-        @"v13.68 engine %s %@ sel=%@ mono=%.3f pending=%d recording=%d",
+        @"v13.68 engine %s %@ sel=%@ mono=%.3f pending=%d recording=%d autoRecord=%d hookInstalled=%d",
         what, NSStringFromClass([self class]),
         NSStringFromSelector(cmd), GPMonoNow(),
-        gCallPending, gCallRecorder != nil]);
+        gCallPending, gCallRecorder != nil,
+        gCallRecordEnabled, gVoIPHookInstalled]);
+    IMP orig = GPVoIPOrigIMP(self, cmd);
+    GPLogToFile([NSString stringWithFormat:
+        @"v13.71 engine %s orig=%@ origImage=%@",
+        what, orig ? @"found" : @"MISSING-SWALLOWED",
+        GPImageNameForIMP(orig)]);
 }
 static void GPVoIPStartIMP0(id self, SEL cmd) {
     GPVoIPSignalLog(self, cmd, "START");
@@ -7780,6 +7910,7 @@ static void GPCallDetectEvaluate(NSString *source) {
                 GPLogToFile([NSString stringWithFormat:
                     @"v10.5 calldetect CALL START kind=%@ src=%@ enabled=%d topVC=%@ %@",
                     gCallKind, source, gCallRecordEnabled, vDetail, sDetail]);
+                GPVoIPChainCheck(@"callstart");
                 if (gCallRecordEnabled && !gCallRecorder) {
                     // v10.9 接通才录: 先 pending 等计时标签, 红点接通后才出
                     GPCallPendingBegin(@"calldetect");
@@ -7979,9 +8110,9 @@ static void GPCallRecordMonitorStart(void) {
                                     GPVoIPIMPForSel(selName, isStart));
                                 hooked++;
                                 GPLogToFile([NSString stringWithFormat:
-                                    @"v8.9 voip hook %@%@ %@",
+                                    @"v8.9 voip hook %@%@ %@ origImage=%@",
                                     pass ? @"+" : @"-", [NSString stringWithUTF8String:cname],
-                                    selName]);
+                                    selName, GPImageNameForIMP(orig)]);
                             }
                         } else if (audioCands < 10) {  // v13.4 日志减负
                             // 挖音频数据回调候选（只记日志，下一版截对方声音用）
@@ -8009,6 +8140,7 @@ static void GPCallRecordMonitorStart(void) {
             GPLogToFile([NSString stringWithFormat:
                 @"v8.9 voip hook done hooked=%ld audiocands=%ld classes=%d",
                 (long)hooked, (long)audioCands, count]);
+            GPVoIPChainCheck(@"install");
         } @catch (NSException *e) {
             GPLogToFile([NSString stringWithFormat:@"v8.9 voip hook exception %@", e.reason]);
         }
@@ -18363,8 +18495,15 @@ static void GPActionRestoreConfirmTap(id self, SEL _cmd, id sender) {
                 }
             }
         }
+        // v13.71 恢复不覆盖自动录音开关(旧备份可能没这项/是关,
+        // 恢复后录音被静默关掉且无提示)
+        BOOL keepCallRecord = gCallRecordEnabled;
         GPApplyConfig(config);
+        gCallRecordEnabled = keepCallRecord;
         GPStoreSave();
+        GPLogToFile([NSString stringWithFormat:
+            @"v13.71 restore keep autoRecord=%@ (backup value ignored)",
+            gCallRecordEnabled ? @"ON" : @"OFF"]);
         GPStageLogInt("backup: restored items=", (long)gItems.count);
         if (onDone) onDone();
         GPLogToFile(@"v13.55 restore done no prompt");
@@ -23851,6 +23990,9 @@ static void GPInitialize(void) {
             GPLog(@"标签栏查找启动失败（静默）: %@", e.reason);
         }
         GPStageLog("init: GPInitialize done");
+        GPLogToFile([NSString stringWithFormat:
+            @"v13.71 init autoRecord=%@ hookInstalled=%d",
+            gCallRecordEnabled ? @"ON" : @"OFF", gVoIPHookInstalled]);
         GPLog(@"v8.2(8.2.0) 已初始化（方向=%@ 区域=%@ 项目=%lu 每行=%ld 模式=%@）",
               gGesture, gArea, (unsigned long)gItems.count, (long)gColumns, gMode);
     });
@@ -23858,7 +24000,7 @@ static void GPInitialize(void) {
 
 __attribute__((constructor))
 static void GesturePanelInit(void) {
-    GPStageLog("ctor: start v13.70 13.70.0");
+    GPStageLog("ctor: start v13.71 13.71.0");
     @try {
         GPRegisterDynamicClasses();
         GPRegisterWCPPluginClass();
@@ -23892,5 +24034,5 @@ static void GesturePanelInit(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), heavy);
     }
-    GPStageLog("ctor: done v13.70 13.70.0");
+    GPStageLog("ctor: done v13.71 13.71.0");
 }
